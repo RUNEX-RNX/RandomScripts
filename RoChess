@@ -1,2 +1,1607 @@
 -- tg @IM_RUNEX
+local Services = setmetatable({}, {
+	__index = function(self, key)
+		local Service = game:GetService(key)
+		rawset(self, key, Service)
+		return Service
+	end
+})
 
+local Players = Services.Players
+local UserInputService = Services.UserInputService
+local ReplicatedStorage = Services.ReplicatedStorage
+local TweenService = Services.TweenService
+
+local LocalPlayer = Players.LocalPlayer
+local Chess = ReplicatedStorage:WaitForChild("Chess")
+local Client = ReplicatedStorage:WaitForChild("ChessClient")
+
+local Engine = require(Chess:WaitForChild("Engine"))
+local Bot = require(Chess:WaitForChild("Bot"))
+local RNXBot = require(Chess:WaitForChild("VortexBot"))
+local App = require(Client:WaitForChild("App"))
+
+local THINK_SEC = 0.4
+local THINK_DEPTH = 12
+local AUTO_DELAY_MIN = 0.3
+local AUTO_DELAY_MAX = 0.8
+local ARROW_COLOR = Color3.fromRGB(0, 0, 0)
+local ARROW_ARG = 0.2
+
+local THEME = {
+	bg          = Color3.fromRGB(10, 10, 20),
+	bgTransp    = 0.05,
+	titleBg     = Color3.fromRGB(20, 20, 35),
+	btnBg       = Color3.fromRGB(30, 30, 40),
+	btnHover    = Color3.fromRGB(45, 45, 60),
+	accent      = Color3.fromRGB(0, 200, 255),
+	accentOn    = Color3.fromRGB(0, 150, 75),
+	text        = Color3.fromRGB(255, 255, 255),
+	textDim     = Color3.fromRGB(160, 160, 170),
+	textBest    = Color3.fromRGB(255, 165, 0),
+	danger      = Color3.fromRGB(200, 50, 50),
+	dangerText  = Color3.fromRGB(255, 170, 170),
+	greenText   = Color3.fromRGB(120, 230, 130),
+	corner      = 12,
+	btnCorner   = 8,
+	strokeThick = 2,
+}
+
+local unloaded = false
+local autoPlayEnabled = false
+local warned = {}
+local currentMove = nil
+local lastKey = nil
+local thinking = false
+local moveInProgress = false
+local attemptedKey = nil
+
+local inputConn, inputChangedConn, inputEndedConn
+
+local function log(msg)
+	print("[RNX Hub] " .. tostring(msg))
+end
+
+local function currentPly()
+	local s = App.session
+	if not s or not s.ucis then return 0 end
+	return #s.ucis
+end
+
+local gui, toggleBtn, toggleStroke, unloadBtn, unloadStroke
+local statusLabel, bestLabel, panel, panelStroke
+local miniBar, miniExpandBtn, miniCloseBtn, miniTitle
+local dragActive, dragStart, panelStart = false, nil, nil
+local miniDragActive, miniDragStart, miniStart = false, nil, nil
+
+local function updateMenuUI()
+	if toggleBtn then
+		toggleBtn.Text = "  ⚙  Auto Play: " .. (autoPlayEnabled and "ON" or "OFF")
+		toggleBtn.TextColor3 = autoPlayEnabled and THEME.greenText or THEME.text
+		pcall(function()
+			TweenService:Create(toggleBtn, TweenInfo.new(0.15), {
+				BackgroundColor3 = autoPlayEnabled and THEME.accentOn or THEME.btnBg
+			}):Play()
+			if toggleStroke then
+				TweenService:Create(toggleStroke, TweenInfo.new(0.15), {
+					Color = autoPlayEnabled and THEME.accentOn or THEME.accent,
+					Transparency = autoPlayEnabled and 0.2 or 0.6
+				}):Play()
+			end
+		end)
+	end
+end
+
+local function setStatus(text)
+	if not unloaded and statusLabel then
+		statusLabel.Text = "  Status: " .. tostring(text)
+	end
+end
+
+local function setBestText(text)
+	if not unloaded and bestLabel then
+		bestLabel.Text = "  Best: " .. tostring(text)
+	end
+end
+
+local function clearArrow()
+	pcall(function() App.board:setArrow("best", nil) end)
+end
+
+local function unloadScript()
+	if unloaded then return end
+	unloaded = true
+	autoPlayEnabled = false
+	currentMove = nil
+	attemptedKey = nil
+
+	clearArrow()
+
+	if inputConn then pcall(function() inputConn:Disconnect() end) end
+	if inputChangedConn then pcall(function() inputChangedConn:Disconnect() end) end
+	if inputEndedConn then pcall(function() inputEndedConn:Disconnect() end) end
+	inputConn, inputChangedConn, inputEndedConn = nil, nil, nil
+
+	if gui then
+		pcall(function() gui:Destroy() end)
+	end
+	gui = nil
+	panel = nil
+	panelStroke = nil
+	toggleBtn = nil
+	toggleStroke = nil
+	unloadBtn = nil
+	unloadStroke = nil
+	statusLabel = nil
+	bestLabel = nil
+	miniBar = nil
+	miniExpandBtn = nil
+	miniCloseBtn = nil
+	miniTitle = nil
+
+	log("Unloaded.")
+end
+
+local function createStyledButton(parent, name, icon, colorBg, colorStroke, textColor)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -16, 0, 34)
+	btn.Text = "  " .. icon .. "  " .. name
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.TextColor3 = textColor or THEME.text
+	btn.BackgroundColor3 = colorBg or THEME.btnBg
+	btn.AutoButtonColor = false
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.BorderSizePixel = 0
+	btn.Parent = parent
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, THEME.btnCorner)
+	corner.Parent = btn
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = colorStroke or THEME.accent
+	stroke.Thickness = 1
+	stroke.Transparency = 0.6
+	stroke.Parent = btn
+
+	btn.MouseEnter:Connect(function()
+		pcall(function()
+			TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = THEME.btnHover}):Play()
+			TweenService:Create(stroke, TweenInfo.new(0.1), {Transparency = 0.2}):Play()
+		end)
+	end)
+
+	btn.MouseLeave:Connect(function()
+		pcall(function()
+			TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = colorBg or THEME.btnBg}):Play()
+			TweenService:Create(stroke, TweenInfo.new(0.1), {Transparency = 0.6}):Play()
+		end)
+	end)
+
+	return btn, stroke
+end
+
+local function buildMenu()
+	gui = Instance.new("ScreenGui")
+	gui.Name = "RNX_Hub_Menu"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+	panel = Instance.new("Frame")
+	panel.Size = UDim2.fromOffset(260, 220)
+	panel.Position = UDim2.fromOffset(14, 70)
+	panel.BackgroundColor3 = THEME.bg
+	panel.BackgroundTransparency = THEME.bgTransp
+	panel.BorderSizePixel = 0
+	panel.Active = true
+	panel.Parent = gui
+
+	local panelCorner = Instance.new("UICorner")
+	panelCorner.CornerRadius = UDim.new(0, THEME.corner)
+	panelCorner.Parent = panel
+
+	panelStroke = Instance.new("UIStroke")
+	panelStroke.Color = THEME.accent
+	panelStroke.Thickness = THEME.strokeThick
+	panelStroke.Transparency = 0.3
+	panelStroke.Parent = panel
+
+	local titleBar = Instance.new("Frame")
+	titleBar.Size = UDim2.new(1, 0, 0, 35)
+	titleBar.BackgroundColor3 = THEME.titleBg
+	titleBar.BorderSizePixel = 0
+	titleBar.Parent = panel
+
+	local tbCorner = Instance.new("UICorner")
+	tbCorner.CornerRadius = UDim.new(0, THEME.corner)
+	tbCorner.Parent = titleBar
+
+	local tbMask = Instance.new("Frame")
+	tbMask.Size = UDim2.new(1, 0, 0, 14)
+	tbMask.Position = UDim2.new(0, 0, 1, -14)
+	tbMask.BackgroundColor3 = THEME.titleBg
+	tbMask.BorderSizePixel = 0
+	tbMask.Parent = titleBar
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -80, 1, 0)
+	title.Position = UDim2.fromOffset(14, 0)
+	title.BackgroundTransparency = 1
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 13
+	title.TextColor3 = THEME.text
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Text = "RoChess | RNX AutoPlay"
+	title.Parent = titleBar
+
+	local close = Instance.new("TextButton")
+	close.Size = UDim2.new(0, 28, 0, 25)
+	close.Position = UDim2.new(1, -28, 0, 5)
+	close.Text = "X"
+	close.Font = Enum.Font.GothamBold
+	close.TextSize = 14
+	close.TextColor3 = THEME.text
+	close.BackgroundColor3 = THEME.danger
+	close.AutoButtonColor = false
+	close.Parent = titleBar
+
+	local closeCorner = Instance.new("UICorner")
+	closeCorner.CornerRadius = UDim.new(0, 6)
+	closeCorner.Parent = close
+
+	local minimizeBtn = Instance.new("TextButton")
+	minimizeBtn.Size = UDim2.new(0, 28, 0, 25)
+	minimizeBtn.Position = UDim2.new(1, -60, 0, 5)
+	minimizeBtn.Text = "━"
+	minimizeBtn.Font = Enum.Font.GothamBold
+	minimizeBtn.TextSize = 14
+	minimizeBtn.TextColor3 = THEME.text
+	minimizeBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
+	minimizeBtn.AutoButtonColor = false
+	minimizeBtn.Parent = titleBar
+
+	local minCorner = Instance.new("UICorner")
+	minCorner.CornerRadius = UDim.new(0, 6)
+	minCorner.Parent = minimizeBtn
+
+	toggleBtn, toggleStroke = createStyledButton(panel, "Auto Play: OFF", "⚙", THEME.btnBg, THEME.accent, THEME.text)
+	toggleBtn.Position = UDim2.fromOffset(8, 44)
+	toggleBtn.Text = "  ⚙  Auto Play: OFF"
+
+	statusLabel = Instance.new("TextLabel")
+	statusLabel.Size = UDim2.new(1, -16, 0, 18)
+	statusLabel.Position = UDim2.fromOffset(8, 86)
+	statusLabel.BackgroundTransparency = 1
+	statusLabel.Font = Enum.Font.Gotham
+	statusLabel.TextSize = 12
+	statusLabel.TextColor3 = THEME.textDim
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.Text = "  Status: idle"
+	statusLabel.Parent = panel
+
+	bestLabel = Instance.new("TextLabel")
+	bestLabel.Size = UDim2.new(1, -16, 0, 18)
+	bestLabel.Position = UDim2.fromOffset(8, 108)
+	bestLabel.BackgroundTransparency = 1
+	bestLabel.Font = Enum.Font.GothamBold
+	bestLabel.TextSize = 12
+	bestLabel.TextColor3 = THEME.textBest
+	bestLabel.TextXAlignment = Enum.TextXAlignment.Left
+	bestLabel.Text = "  Best: --"
+	bestLabel.Parent = panel
+
+	unloadBtn, unloadStroke = createStyledButton(panel, "Unload Script", "⏻", Color3.fromRGB(60, 22, 22), THEME.danger, THEME.dangerText)
+	unloadBtn.Position = UDim2.fromOffset(8, 134)
+
+	local hint = Instance.new("TextLabel")
+	hint.Size = UDim2.new(1, -16, 0, 14)
+	hint.Position = UDim2.fromOffset(8, 176)
+	hint.BackgroundTransparency = 1
+	hint.Font = Enum.Font.Gotham
+	hint.TextSize = 10
+	hint.TextColor3 = THEME.textDim
+	hint.TextXAlignment = Enum.TextXAlignment.Left
+	hint.Text = "  End key also toggles"
+	hint.Parent = panel
+
+	miniBar = Instance.new("Frame")
+	miniBar.Size = UDim2.fromOffset(260, 40)
+	miniBar.Position = UDim2.new(0, 14, 0, 70)
+	miniBar.BackgroundColor3 = THEME.bg
+	miniBar.BackgroundTransparency = THEME.bgTransp
+	miniBar.BorderSizePixel = 0
+	miniBar.Active = true
+	miniBar.Visible = false
+	miniBar.Parent = gui
+
+	local miniCorner = Instance.new("UICorner")
+	miniCorner.CornerRadius = UDim.new(0, THEME.corner)
+	miniCorner.Parent = miniBar
+
+	local miniStroke = Instance.new("UIStroke")
+	miniStroke.Color = THEME.accent
+	miniStroke.Thickness = 1
+	miniStroke.Transparency = 0.3
+	miniStroke.Parent = miniBar
+
+	miniTitle = Instance.new("TextLabel")
+	miniTitle.Size = UDim2.new(1, -80, 1, 0)
+	miniTitle.Position = UDim2.fromOffset(12, 0)
+	miniTitle.BackgroundTransparency = 1
+	miniTitle.Font = Enum.Font.GothamBold
+	miniTitle.TextSize = 13
+	miniTitle.TextColor3 = THEME.accent
+	miniTitle.TextXAlignment = Enum.TextXAlignment.Left
+	miniTitle.Text = "RoChess | RNX AutoPlay"
+	miniTitle.Parent = miniBar
+
+	miniExpandBtn = Instance.new("TextButton")
+	miniExpandBtn.Size = UDim2.new(0, 28, 0, 25)
+	miniExpandBtn.Position = UDim2.new(1, -60, 0, 5)
+	miniExpandBtn.Text = "━"
+	miniExpandBtn.Font = Enum.Font.GothamBold
+	miniExpandBtn.TextSize = 14
+	miniExpandBtn.TextColor3 = THEME.text
+	miniExpandBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
+	miniExpandBtn.AutoButtonColor = false
+	miniExpandBtn.Parent = miniBar
+
+	local meCorner = Instance.new("UICorner")
+	meCorner.CornerRadius = UDim.new(0, 6)
+	meCorner.Parent = miniExpandBtn
+
+	miniCloseBtn = Instance.new("TextButton")
+	miniCloseBtn.Size = UDim2.new(0, 28, 0, 25)
+	miniCloseBtn.Position = UDim2.new(1, -28, 0, 5)
+	miniCloseBtn.Text = "X"
+	miniCloseBtn.Font = Enum.Font.GothamBold
+	miniCloseBtn.TextSize = 12
+	miniCloseBtn.TextColor3 = THEME.text
+	miniCloseBtn.BackgroundColor3 = THEME.danger
+	miniCloseBtn.AutoButtonColor = false
+	miniCloseBtn.Parent = miniBar
+
+	local mcCorner = Instance.new("UICorner")
+	mcCorner.CornerRadius = UDim.new(0, 6)
+	mcCorner.Parent = miniCloseBtn
+
+	toggleBtn.MouseButton1Click:Connect(function()
+		if unloaded then return end
+		autoPlayEnabled = not autoPlayEnabled
+		if not autoPlayEnabled then
+			attemptedKey = nil
+		end
+		updateMenuUI()
+		setStatus(autoPlayEnabled and "autoplay ON" or "autoplay OFF")
+		log("AutoPlay " .. (autoPlayEnabled and "ON" or "OFF"))
+	end)
+
+	unloadBtn.MouseButton1Click:Connect(function()
+		unloadScript()
+	end)
+
+	close.MouseButton1Click:Connect(function()
+		if unloaded then return end
+		clearArrow()
+		if gui then pcall(function() gui:Destroy() end) end
+		gui = nil
+		panel = nil
+		panelStroke = nil
+		toggleBtn = nil
+		toggleStroke = nil
+		unloadBtn = nil
+		unloadStroke = nil
+		statusLabel = nil
+		bestLabel = nil
+		miniBar = nil
+		miniExpandBtn = nil
+		miniCloseBtn = nil
+		miniTitle = nil
+	end)
+
+	minimizeBtn.MouseButton1Click:Connect(function()
+		if unloaded or not miniBar then return end
+		panel.Visible = false
+		miniBar.Visible = true
+		miniBar.Position = panel.Position
+	end)
+
+	miniExpandBtn.MouseButton1Click:Connect(function()
+		if unloaded or not miniBar then return end
+		miniBar.Visible = false
+		panel.Visible = true
+		panel.Position = miniBar.Position
+	end)
+
+	miniCloseBtn.MouseButton1Click:Connect(function()
+		if unloaded then return end
+		clearArrow()
+		if gui then pcall(function() gui:Destroy() end) end
+		gui = nil
+		panel = nil
+		miniBar = nil
+	end)
+
+	titleBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+			dragActive = true
+			dragStart = input.Position
+			panelStart = panel.Position
+		end
+	end)
+
+	miniBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+			miniDragActive = true
+			miniDragStart = input.Position
+			miniStart = miniBar.Position
+		end
+	end)
+
+	inputChangedConn = UserInputService.InputChanged:Connect(function(input)
+		if dragActive and (input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch) then
+			if not panel then return end
+			local delta = input.Position - dragStart
+			panel.Position = UDim2.new(
+				panelStart.X.Scale, panelStart.X.Offset + delta.X,
+				panelStart.Y.Scale, panelStart.Y.Offset + delta.Y
+			)
+		elseif miniDragActive and (input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch) then
+			if not miniBar then return end
+			local delta = input.Position - miniDragStart
+			miniBar.Position = UDim2.new(
+				miniStart.X.Scale, miniStart.X.Offset + delta.X,
+				miniStart.Y.Scale, miniStart.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	inputEndedConn = UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+			dragActive = false
+			miniDragActive = false
+		end
+	end)
+
+	updateMenuUI()
+end
+
+local sqMap = {}
+local mapBoard = nil
+local mapFlipped = nil
+local mapSquareCount = 0
+
+local function fileRankToAlg(fileIdx, rankIdx)
+	local files = "abcdefgh"
+	return files:sub(fileIdx, fileIdx) .. tostring(rankIdx)
+end
+
+local function buildSquareMap()
+	local board = App.board
+	if not board or not board.squares then return false end
+
+	local entries = {}
+	for key, obj in pairs(board.squares) do
+		local ok, isGui = pcall(function() return obj and obj:IsA("GuiObject") end)
+		if ok and isGui then
+			local as = obj.AbsoluteSize
+			local ap = obj.AbsolutePosition
+			if as and ap and as.X > 4 and as.Y > 4 then
+				table.insert(entries, {
+					key = key,
+					obj = obj,
+					cx = ap.X + as.X * 0.5,
+					cy = ap.Y + as.Y * 0.5,
+				})
+			end
+		end
+	end
+
+	if #entries < 16 then return false end
+
+	local tol = (board.sqPx and board.sqPx * 0.35) or 22
+
+	local function cluster(values, tolerance)
+		table.sort(values)
+		local groups = {}
+		for _, v in ipairs(values) do
+			local placed = false
+			for _, g in ipairs(groups) do
+				if math.abs(v - g.avg) <= tolerance then
+					g.sum = g.sum + v
+					g.n = g.n + 1
+					g.avg = g.sum / g.n
+					placed = true
+					break
+				end
+			end
+			if not placed then
+				table.insert(groups, { sum = v, n = 1, avg = v })
+			end
+		end
+		table.sort(groups, function(a, b) return a.avg < b.avg end)
+		return groups
+	end
+
+	local xs, ys = {}, {}
+	for _, e in ipairs(entries) do
+		table.insert(xs, e.cx)
+		table.insert(ys, e.cy)
+	end
+	local xGroups = cluster(xs, tol)
+	local yGroups = cluster(ys, tol)
+
+	if #xGroups ~= 8 or #yGroups ~= 8 then
+		for _, mult in ipairs({1.6, 0.65}) do
+			xGroups = cluster(xs, tol * mult)
+			yGroups = cluster(ys, tol * mult)
+			if #xGroups == 8 and #yGroups == 8 then break end
+		end
+	end
+
+	if #xGroups ~= 8 or #yGroups ~= 8 then return false end
+
+	local flipped = (board.flipped == true)
+	local newMap = {}
+
+	for _, e in ipairs(entries) do
+		local col, row
+		for i, g in ipairs(xGroups) do
+			if math.abs(e.cx - g.avg) <= tol * 2 then col = i; break end
+		end
+		for i, g in ipairs(yGroups) do
+			if math.abs(e.cy - g.avg) <= tol * 2 then row = i; break end
+		end
+		if col and row then
+			local fileIdx, rankIdx
+			if not flipped then
+				fileIdx = col
+				rankIdx = 9 - row
+			else
+				fileIdx = 9 - col
+				rankIdx = row
+			end
+			local alg = fileRankToAlg(fileIdx, rankIdx)
+			newMap[alg] = {
+				obj = e.obj,
+				key = e.key,
+				file = fileIdx,
+				rank = rankIdx,
+			}
+		end
+	end
+
+	local count = 0
+	for _ in pairs(newMap) do count = count + 1 end
+	if count >= 32 then
+		sqMap = newMap
+		mapBoard = board
+		mapFlipped = flipped
+		mapSquareCount = count
+		return true
+	end
+	return false
+end
+
+local function getSquareEntry(alg)
+	local board = App.board
+	if not board then return nil end
+	if board ~= mapBoard or board.flipped ~= mapFlipped or mapSquareCount < 32 then
+		buildSquareMap()
+	end
+	return sqMap[alg]
+end
+
+local function algToCoords(alg)
+	if type(alg) ~= "string" or #alg < 2 then return nil, nil end
+	local file = alg:sub(1, 1):lower():byte() - string.byte("a") + 1
+	local rank = tonumber(alg:sub(2, 2))
+	if not file or not rank then return nil, nil end
+	return file, rank
+end
+
+local function isMyTurn(s)
+	if not s or s.over then return false end
+	if type(s.isMyTurn) == "function" then
+		local ok, res = pcall(function() return s:isMyTurn() end)
+		if ok and type(res) == "boolean" then return res end
+	end
+	local board = App.board
+	local myColor = s.myColor
+	if myColor == nil then return false end
+	if board and board.turn ~= nil then
+		return board.turn == myColor
+	end
+	local ply = #(s.ucis or {})
+	if myColor == 1 then
+		return (ply % 2 == 0)
+	else
+		return (ply % 2 == 1)
+	end
+end
+
+local function getPieceAt(board, entry, sq)
+	local pos = board and (board.realPosition or board.position)
+	if type(pos) ~= "table" then return nil end
+	local keys = {}
+	if entry and entry.key ~= nil then
+		table.insert(keys, entry.key)
+		if type(entry.key) == "number" then
+			table.insert(keys, entry.key - 1)
+			table.insert(keys, entry.key + 1)
+		end
+	end
+	if sq then table.insert(keys, sq) end
+	for _, k in ipairs(keys) do
+		local v = pos[k]
+		if v ~= nil and v ~= false and v ~= 0 and v ~= "" then
+			return v
+		end
+	end
+	return nil
+end
+
+local function isPawnPiece(piece)
+	if piece == nil then return false end
+	local t = type(piece)
+	if t == "string" then
+		local low = piece:lower()
+		return low == "p" or low == "pawn"
+	elseif t == "number" then
+		return math.abs(piece) == 1 or math.abs(piece) == 2
+	elseif t == "table" then
+		local name = piece.type or piece.name or piece.piece or piece[1]
+		if type(name) == "string" then
+			local low = name:lower()
+			return low == "p" or low == "pawn"
+		elseif type(name) == "number" then
+			return math.abs(name) == 1
+		end
+	end
+	return false
+end
+
+local function pieceBelongsToMe(fromEntry, fromSq, s)
+	local board = App.board
+	if not board then return true end
+	local myColor = (s and s.myColor) or 1
+	local piece = getPieceAt(board, fromEntry, fromSq)
+	if piece == nil then return true end
+
+	local t = type(piece)
+	if t == "number" then
+		if myColor == 1 then return piece > 0 else return piece < 0 end
+	elseif t == "string" then
+		local first = piece:sub(1, 1)
+		if first == "w" or first == "W" then return myColor == 1 end
+		if first == "b" or first == "B" then return myColor ~= 1 end
+		if piece:match("%u") then return myColor == 1 end
+		if piece:match("%l") then return myColor ~= 1 end
+		local low = piece:lower()
+		if low == "p" or low == "pawn" then
+			if piece == "P" then return myColor == 1 end
+			if piece == "p" then return myColor ~= 1 end
+		end
+	elseif t == "table" then
+		local c = piece.color or piece.colour or piece.side or piece.c or piece[1]
+		if type(c) == "number" then
+			if myColor == 1 then return c > 0 else return c < 0 end
+		elseif type(c) == "string" then
+			local low = c:lower()
+			if low == "w" or low == "white" then return myColor == 1 end
+			if low == "b" or low == "black" then return myColor ~= 1 end
+		end
+	end
+	return true
+end
+
+local function getTargetsSet(fromEntry, fromSq)
+	local board = App.board
+	if not board or not board.getTargets then return nil end
+
+	local args = {}
+	if fromEntry and fromEntry.key ~= nil then
+		table.insert(args, fromEntry.key)
+		if type(fromEntry.key) == "number" then
+			table.insert(args, fromEntry.key - 1)
+		end
+	end
+	if fromSq then table.insert(args, fromSq) end
+
+	for _, arg in ipairs(args) do
+		local ok, targets = pcall(function() return board.getTargets(arg) end)
+		if ok and targets ~= nil then
+			local set = {}
+			local hasAny = false
+			if type(targets) == "table" then
+				for k, v in pairs(targets) do
+					hasAny = true
+					if type(k) == "number" or type(k) == "string" then set[k] = true end
+					if type(v) == "number" or type(v) == "string" then set[v] = true end
+					if type(v) == "table" then
+						local idx = v.key or v.index or v.sq or v.to or v[1]
+						if idx then set[idx] = true end
+					end
+				end
+			elseif targets == true then
+				return { __any = true }
+			end
+			if hasAny then return set else return {} end
+		end
+	end
+	return nil
+end
+
+local function keyInTargets(targets, key, sq)
+	if targets.__any then return true end
+	if key ~= nil then
+		if targets[key] or targets[tostring(key)] then return true end
+		if type(key) == "number" then
+			if targets[key - 1] or targets[tostring(key - 1)] then return true end
+			if targets[key + 1] or targets[tostring(key + 1)] then return true end
+		end
+	end
+	if sq ~= nil and (targets[sq] or targets[tostring(sq)]) then return true end
+	return false
+end
+
+local function isLegalMoveForMe(fromSq, toSq, s)
+	local fromEntry = getSquareEntry(fromSq)
+	local toEntry = getSquareEntry(toSq)
+	if not fromEntry or not toEntry then return false end
+	s = s or App.session
+	if not s then return false end
+	if not isMyTurn(s) then return false end
+	if not pieceBelongsToMe(fromEntry, fromSq, s) then return false end
+
+	local targets = getTargetsSet(fromEntry, fromSq)
+	if targets ~= nil then
+		if next(targets) == nil then return false end
+		if keyInTargets(targets, toEntry.key, toSq) then return true end
+		return false
+	end
+	return true
+end
+
+local ALL_PIECES = {"q", "r", "b", "n"}
+
+local PROMO_TEXT_MAP = {
+	q = {"q", "queen"},
+	r = {"r", "rook"},
+	b = {"b", "bishop"},
+	n = {"n", "knight", "horse"},
+}
+
+local PROMO_ENUM_VALS = {
+	q = {5, 4, 1},
+	r = {4, 3, 2},
+	b = {3, 2},
+	n = {2, 1, 4},
+}
+
+local function getPromoMap(pChar)
+	pChar = (pChar or "q"):lower()
+	local maps = {
+		q = { char = "q", upper = "Q", name = "queen",  enumPawn1Queen5 = 5, uciN1Q4 = 4, altQ1 = 1 },
+		r = { char = "r", upper = "R", name = "rook",   enumPawn1Queen5 = 4, uciN1Q4 = 3, altQ1 = 2 },
+		b = { char = "b", upper = "B", name = "bishop", enumPawn1Queen5 = 3, uciN1Q4 = 2, altQ1 = 3 },
+		n = { char = "n", upper = "N", name = "knight", enumPawn1Queen5 = 2, uciN1Q4 = 1, altQ1 = 4 },
+	}
+	return maps[pChar] or maps.q
+end
+
+local function getDesiredPromoChar(move)
+	if move and type(move.uci) == "string" and #move.uci >= 5 then
+		local p = move.uci:sub(5, 5):lower()
+		if p == "q" or p == "r" or p == "b" or p == "n" then
+			return p
+		end
+	end
+	return "q"
+end
+
+local function isPromotionMove(move)
+	if not move then return false end
+	local uci = move.uci
+	if type(uci) == "string" and #uci >= 5 then
+		local p = uci:sub(5, 5):lower()
+		if p == "q" or p == "r" or p == "b" or p == "n" then
+			return true
+		end
+	end
+	local fromFile, fromRank = algToCoords(move.fromSq)
+	local toFile, toRank = algToCoords(move.toSq)
+	if not fromRank or not toRank then return false end
+
+	local board = App.board
+	local fromEntry = getSquareEntry(move.fromSq)
+	local piece = getPieceAt(board, fromEntry, move.fromSq)
+	local isPawn = false
+	if piece ~= nil then
+		isPawn = isPawnPiece(piece)
+		if not isPawn then return false end
+	end
+
+	if toRank == 8 and fromRank == 7 then return true end
+	if toRank == 1 and fromRank == 2 then return true end
+
+	if (toRank == 8 or toRank == 1) and math.abs(toRank - fromRank) == 1
+	and math.abs(toFile - fromFile) <= 1 then
+		if isPawn or piece == nil then return true end
+	end
+	return false
+end
+
+local function isPromoTextMatch(text, pChar)
+	if type(text) ~= "string" or text == "" then return false end
+	local low = text:lower():gsub("^%s+", ""):gsub("%s+$", "")
+	local vals = PROMO_TEXT_MAP[pChar] or {pChar}
+	for _, v in ipairs(vals) do
+		if low == v then return true end
+	end
+	local qn = ({q="queen", r="rook", b="bishop", n="knight"})[pChar]
+	if qn then
+		if low == qn then return true end
+		if low:find("promo", 1, true) and low:find(qn, 1, true) then return true end
+		if low:find("promote", 1, true) and low:find(qn, 1, true) then return true end
+	end
+	if low == pChar .. "_promo" or low == "promo_" .. pChar then return true end
+	return false
+end
+
+local function objectMatchesPromo(obj, pChar)
+	if not obj or typeof(obj) ~= "Instance" then return false end
+	if gui and obj:IsDescendantOf(gui) then return false end
+
+	if isPromoTextMatch(obj.Name, pChar) then return true end
+
+	if obj:IsA("TextButton") or obj:IsA("TextLabel") then
+		local ok, t = pcall(function() return obj.Text end)
+		if ok and isPromoTextMatch(t, pChar) then return true end
+	end
+
+	local okAttr, attrs = pcall(function() return obj:GetAttributes() end)
+	if okAttr and type(attrs) == "table" then
+		for ak, av in pairs(attrs) do
+			if type(av) == "string" then
+				if isPromoTextMatch(av, pChar) or isPromoTextMatch(tostring(ak), pChar) then
+					return true
+				end
+			elseif type(av) == "number" then
+				local vals = PROMO_ENUM_VALS[pChar] or {}
+				for _, ev in ipairs(vals) do
+					if av == ev then return true end
+				end
+			end
+		end
+	end
+
+	local okCh, chs = pcall(function() return obj:GetChildren() end)
+	if okCh and type(chs) == "table" then
+		for _, child in ipairs(chs) do
+			if child:IsA("StringValue") and isPromoTextMatch(child.Value, pChar) then
+				return true
+			elseif child:IsA("NumberValue") then
+				local vals = PROMO_ENUM_VALS[pChar] or {}
+				for _, ev in ipairs(vals) do
+					if child.Value == ev then return true end
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function scanPromotionRoots(desiredChar)
+	local board = App.board
+	local results = {}
+	local seen = {}
+
+	local function identifyPiece(desc)
+		for _, pc in ipairs(ALL_PIECES) do
+			if objectMatchesPromo(desc, pc) then return pc end
+		end
+		return nil
+	end
+
+	local function tryAdd(desc)
+		if not desc or typeof(desc) ~= "Instance" then return end
+		if seen[desc] then return end
+		if gui and desc:IsDescendantOf(gui) then return end
+		if not desc:IsA("GuiObject") then return end
+		local okVis, vis = pcall(function() return desc.Visible end)
+		if not okVis or not vis then return end
+		local okSize, sz = pcall(function() return desc.AbsoluteSize end)
+		if not okSize or not sz or sz.X < 8 or sz.Y < 8 then return end
+		local pc = identifyPiece(desc)
+		if pc and (not desiredChar or pc == desiredChar) then
+			seen[desc] = true
+			table.insert(results, { obj = desc, piece = pc })
+		end
+	end
+
+	local function scanRoot(root)
+		if not root or typeof(root) ~= "Instance" then return end
+		if gui and root:IsDescendantOf(gui) then return end
+		local okDesc, descs = pcall(function() return root:GetDescendants() end)
+		if not okDesc or type(descs) ~= "table" then return end
+		for _, desc in ipairs(descs) do
+			if typeof(desc) == "Instance" then
+				local isClickable = desc:IsA("GuiButton")
+				if not isClickable then
+					local okActive, active = pcall(function() return desc.Active end)
+					if okActive and active == true
+					and (desc:IsA("Frame") or desc:IsA("ImageLabel") or desc:IsA("TextLabel")) then
+						isClickable = true
+					end
+				end
+				if isClickable then
+					tryAdd(desc)
+					if not desc:IsA("GuiButton") then
+						local okCh, chs = pcall(function() return desc:GetChildren() end)
+						if okCh then
+							for _, c in ipairs(chs) do
+								if c:IsA("GuiButton") then tryAdd(c) end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if board then
+		if type(board.varFrames) == "table" then
+			for _, v in pairs(board.varFrames) do
+				if typeof(v) == "Instance" then
+					if v:IsA("GuiButton") or v:IsA("Frame") or v:IsA("ImageLabel") or v:IsA("TextLabel") then
+						tryAdd(v)
+					end
+					scanRoot(v)
+				end
+			end
+		end
+		scanRoot(board.varLayer)
+		scanRoot(board.overlayLayer)
+		scanRoot(board.frame)
+	end
+
+	if #results == 0 then
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		if pg then
+			for _, child in ipairs(pg:GetChildren()) do
+				if child:IsA("ScreenGui") and (not gui or child ~= gui) then
+					scanRoot(child)
+				end
+			end
+		end
+	end
+
+	return results
+end
+
+local function clickPromotionObject(obj)
+	if not obj or typeof(obj) ~= "Instance" then return false end
+	local clicked = false
+
+	for _, sigName in ipairs({"MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up"}) do
+		local ok, sig = pcall(function() return obj[sigName] end)
+		if ok and sig then
+			local okFire = pcall(function() sig:Fire() end)
+			if okFire then clicked = true end
+		end
+	end
+
+	for _, fnName in ipairs({"Activate", "Click", "Press", "OnClick", "onClick"}) do
+		local ok, fn = pcall(function() return obj[fnName] end)
+		if ok and type(fn) == "function" then
+			pcall(function() fn(obj) end)
+			clicked = true
+		end
+	end
+
+	if not clicked then
+		local okCh, chs = pcall(function() return obj:GetChildren() end)
+		if okCh and type(chs) == "table" then
+			for _, c in ipairs(chs) do
+				if c:IsA("GuiButton") then
+					for _, sigName in ipairs({"MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up"}) do
+						local ok, sig = pcall(function() return c[sigName] end)
+						if ok and sig then
+							pcall(function() sig:Fire() end)
+							clicked = true
+						end
+					end
+				end
+			end
+		end
+	end
+	return clicked
+end
+
+local function hasPendingPromoState()
+	local board = App.board
+	if board then
+		for _, field in ipairs({"pendingPromo", "pendingPromotion", "promoting", "promo", "promotion", "awaitingPromo"}) do
+			local v = board[field]
+			if v ~= nil and v ~= false then return true end
+		end
+	end
+	for _, field in ipairs({"pendingPromo", "pendingPromotion", "promoting", "promo"}) do
+		local v = App[field]
+		if v ~= nil and v ~= false then return true end
+	end
+	return false
+end
+
+local function detectAnyPromotionUI()
+	if hasPendingPromoState() then return true end
+	return #scanPromotionRoots(nil) > 0
+end
+
+local function tryClickPromotionUI(pChar, rawFrom, rawTo, plyBefore)
+	local desiredRes = scanPromotionRoots(pChar)
+	if #desiredRes == 0 and not hasPendingPromoState() and not detectAnyPromotionUI() then
+		return false
+	end
+
+	local board = App.board
+	local pMap = getPromoMap(pChar)
+	local promoVals = {
+		pChar,
+		pMap.upper,
+		pMap.name,
+		pMap.enumPawn1Queen5,
+		pMap.uciN1Q4,
+		pMap.altQ1,
+	}
+
+	local apiObjects = {}
+	if App then table.insert(apiObjects, App) end
+	if board then table.insert(apiObjects, board) end
+
+	for _, obj in ipairs(apiObjects) do
+		for _, fnName in ipairs({
+			"promote", "onPromote", "sendPromote", "choosePromotion",
+			"resolvePromotion", "finishPromotion", "selectPromotion",
+			"selectPromo", "choosePromo", "setPromotion", "onPromotion"
+		}) do
+			local fn = obj[fnName]
+			if type(fn) == "function" then
+				for _, val in ipairs(promoVals) do
+					pcall(function() fn(obj, val) end)
+					pcall(function() fn(obj, rawFrom, rawTo, val) end)
+					pcall(function() fn(obj, rawTo, val) end)
+					task.wait(0.05)
+					if currentPly() > plyBefore then return true end
+				end
+			end
+		end
+	end
+
+	for _, item in ipairs(desiredRes) do
+		if unloaded then return false end
+		clickPromotionObject(item.obj)
+		task.wait(0.1)
+		if currentPly() > plyBefore then return true end
+	end
+
+	if #desiredRes == 0 then
+		local anyRes = scanPromotionRoots(nil)
+		if #anyRes > 0 then
+			local chosen = nil
+			for _, item in ipairs(anyRes) do
+				if item.piece == "q" then chosen = item; break end
+			end
+			if not chosen then chosen = anyRes[1] end
+			if chosen then
+				clickPromotionObject(chosen.obj)
+				task.wait(0.1)
+				if currentPly() > plyBefore then return true end
+			end
+		end
+	end
+
+	return currentPly() > plyBefore
+end
+
+local function getFen(s)
+	if not s then return "" end
+	if type(s.engine) == "table" and type(s.engine.getFen) == "function" then
+		local ok, f = pcall(function() return s.engine:getFen() end)
+		if ok and type(f) == "string" and f ~= "" then return f end
+	end
+	if type(s.fen) == "string" and s.fen ~= "" then return s.fen end
+	if type(s.positions) == "table" and #s.positions > 0 then
+		local p = s.positions[#s.positions]
+		if type(p) == "string" and p ~= "" then return p end
+		if type(p) == "table" and type(p.fen) == "string" and p.fen ~= "" then return p.fen end
+	end
+	local ucis = s.ucis or {}
+	for _, fnName in ipairs({"fenFromUcis", "ucisToFen", "fenFromMoves", "toFen"}) do
+		local fn = Engine and Engine[fnName]
+		if type(fn) == "function" then
+			local ok, res = pcall(function() return fn(ucis) end)
+			if ok and type(res) == "string" and res ~= "" then return res end
+		end
+	end
+	return ""
+end
+
+local function forceFenTurn(fen, myColor)
+	if type(fen) ~= "string" or fen == "" then return fen end
+	local side = (myColor == 1) and "w" or "b"
+	local forced, n = fen:gsub("^(%S+)%s+[wb]", "%1 " .. side)
+	if n > 0 then return forced end
+	return fen
+end
+
+local function isUciStr(v)
+	return type(v) == "string" and #v >= 4 and v:match("^[a-h][1-8][a-h][1-8]") ~= nil
+end
+
+local function extractMove(best)
+	if type(best) == "string" then
+		if isUciStr(best) then return best:sub(1, 2), best:sub(3, 4), best end
+		return nil
+	end
+	if type(best) ~= "table" then return nil end
+
+	for _, k in ipairs({"best", "uci", "UCI", "move", "moveUci", "moveString", "alg", "san"}) do
+		local v = best[k]
+		if isUciStr(v) then
+			return v:sub(1, 2), v:sub(3, 4), v
+		end
+	end
+
+	for _, k in ipairs({"best", "move", "result", "pv"}) do
+		local v = best[k]
+		if type(v) == "table" then
+			local f, t, u = extractMove(v)
+			if f and t then return f, t, u end
+		end
+	end
+	return nil
+end
+
+local function tryCandidate(label, fn, s)
+	local ok, res = pcall(fn)
+	if not ok then
+		if not warned[label] then
+			warned[label] = true
+			log(label .. " failed: " .. tostring(res))
+		end
+		return nil
+	end
+	if not res then return nil end
+
+	local f, t, u = extractMove(res)
+	if not f or not t then return nil end
+
+	if isLegalMoveForMe(f, t, s) then
+		return {
+			label = label,
+			res = res,
+			fromSq = f,
+			toSq = t,
+			uci = u,
+			score = type(res) == "table" and res.score or nil,
+			depth = type(res) == "table" and res.depth or nil,
+		}
+	else
+		if not warned["rej_" .. label] then
+			warned["rej_" .. label] = true
+			log("rejected illegal/opponent move from " .. label .. ": " .. tostring(u))
+		end
+		return nil
+	end
+end
+
+local function queryEngine(s)
+	local moves = s.ucis or {}
+	local myColor = s.myColor or 1
+	local fenForEngine = forceFenTurn(getFen(s), myColor)
+
+	if fenForEngine ~= "" then
+		local cand = tryCandidate("RNXBot.analyse(fen,{},sec,depth)", function()
+			return RNXBot.analyse(fenForEngine, {}, THINK_SEC, THINK_DEPTH)
+		end, s)
+		if cand then return cand end
+
+		cand = tryCandidate("Bot.analyse(fen,{},sec,depth)", function()
+			return Bot.analyse(fenForEngine, {}, THINK_SEC, THINK_DEPTH)
+		end, s)
+		if cand then return cand end
+	else
+		local cand = tryCandidate("RNXBot.analyse('',moves,sec,depth)", function()
+			return RNXBot.analyse("", moves, THINK_SEC, THINK_DEPTH)
+		end, s)
+		if cand then return cand end
+
+		cand = tryCandidate("Bot.analyse('',moves,sec,depth)", function()
+			return Bot.analyse("", moves, THINK_SEC, THINK_DEPTH)
+		end, s)
+		if cand then return cand end
+	end
+
+	return nil
+end
+
+local function findFallbackMove(s)
+	local board = App.board
+	if not board or not board.getTargets then return nil end
+
+	for alg, entry in pairs(sqMap) do
+		if pieceBelongsToMe(entry, alg, s) then
+			local targets = getTargetsSet(entry, alg)
+			if targets and next(targets) ~= nil and not targets.__any then
+				for tKey in pairs(targets) do
+					local toAlg = nil
+					for alg2, entry2 in pairs(sqMap) do
+						if entry2.key == tKey or alg2 == tostring(tKey) then
+							toAlg = alg2
+							break
+						end
+					end
+					if toAlg then
+						return {
+							fromSq = alg,
+							toSq = toAlg,
+							uci = alg .. toAlg,
+							res = alg .. toAlg,
+							label = "fallback",
+						}
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function algToIdx(alg, entry)
+	if type(alg) ~= "string" or #alg < 2 then return nil end
+	if Engine and type(Engine.algToIndex64) == "function" then
+		local ok, idx = pcall(function() return Engine.algToIndex64(alg) end)
+		if ok and idx ~= nil then return idx end
+	end
+	if entry and entry.key ~= nil then return entry.key end
+	return nil
+end
+
+local function drawArrow(fromSq, toSq)
+	if unloaded then return end
+	if not fromSq or not toSq then
+		clearArrow()
+		return
+	end
+	local fromEntry = getSquareEntry(fromSq)
+	local toEntry   = getSquareEntry(toSq)
+	local fromIdx = algToIdx(fromSq, fromEntry)
+	local toIdx   = algToIdx(toSq, toEntry)
+	if not fromIdx or not toIdx then return end
+
+	local ok, err = pcall(function()
+		App.board:setArrow("best", fromIdx, toIdx, ARROW_COLOR, ARROW_ARG)
+	end)
+	if not ok and not warned.arrow then
+		warned.arrow = true
+		log("setArrow error: " .. tostring(err))
+	end
+end
+
+local function executeMove(move)
+	if unloaded or moveInProgress or not move or not autoPlayEnabled then return false end
+	moveInProgress = true
+
+	local isPromo = isPromotionMove(move)
+	local pChar = getDesiredPromoChar(move)
+	local pMap = getPromoMap(pChar)
+
+	setStatus("moving " .. tostring(move.uci or "") .. (isPromo and " (promo)" or ""))
+
+	local fromEntry = getSquareEntry(move.fromSq)
+	local toEntry   = getSquareEntry(move.toSq)
+	local fromKey   = (fromEntry and fromEntry.key) or move.fromSq
+	local toKey     = (toEntry and toEntry.key) or move.toSq
+	local rawFrom   = algToIdx(move.fromSq, fromEntry)
+	local rawTo     = algToIdx(move.toSq, toEntry)
+	local fromSq    = move.fromSq
+	local toSq      = move.toSq
+	local uci       = move.uci
+	local promoChar = (uci and #uci >= 5 and uci:sub(5, 5):lower()) or "q"
+	if promoChar ~= "q" and promoChar ~= "r" and promoChar ~= "b" and promoChar ~= "n" then
+		promoChar = "q"
+	end
+	local board     = App.board
+	local plyBefore = currentPly()
+
+	local function checkDone()
+		if currentPly() > plyBefore then
+			clearArrow()
+			setStatus("played " .. tostring(uci or ""))
+			return true
+		end
+		return false
+	end
+
+	local function attemptPromoResolution(triggerName)
+		local resolved = tryClickPromotionUI(pChar, rawFrom, rawTo, plyBefore)
+		if resolved then
+			log("[Autoplay] promotion resolved (" .. pChar .. ") via " .. tostring(triggerName))
+			clearArrow()
+			setStatus("promoted " .. pChar)
+			return true
+		end
+		return false
+	end
+
+	local candidates = {}
+
+	if isPromo then
+		local promoArgs = {
+			{ "char", pChar },
+			{ "upper", pMap.upper },
+			{ "name", pMap.name },
+			{ "enumPawn1Queen5", pMap.enumPawn1Queen5 },
+			{ "uciN1Q4", pMap.uciN1Q4 },
+			{ "altQ1", pMap.altQ1 },
+		}
+		for _, pa in ipairs(promoArgs) do
+			local label, val = pa[1], pa[2]
+			table.insert(candidates, {
+				"App.onBoardMove(promo:" .. label .. ")", function()
+					if App.onBoardMove and rawFrom and rawTo then
+						return App.onBoardMove(rawFrom, rawTo, val, true)
+					end
+				end
+			})
+		end
+		table.insert(candidates, {
+			"board.onMove(fromKey,toKey,promoChar)", function()
+				return board.onMove(fromKey, toKey, pChar)
+			end
+		})
+		table.insert(candidates, {
+			"board.onMove(fromKey,toKey,promoVal)", function()
+				return board.onMove(fromKey, toKey, pMap.enumPawn1Queen5)
+			end
+		})
+		table.insert(candidates, {
+			"App.onBoardMove(rawFrom,rawTo,0,true)", function()
+				if App.onBoardMove and rawFrom and rawTo then
+					return App.onBoardMove(rawFrom, rawTo, 0, true)
+				end
+			end
+		})
+	else
+		table.insert(candidates, {
+			"App.onBoardMove(rawFrom,rawTo,0,true)", function()
+				if App.onBoardMove and rawFrom and rawTo then
+					return App.onBoardMove(rawFrom, rawTo, 0, true)
+				end
+			end
+		})
+	end
+
+	table.insert(candidates, {
+		"App.playMove(uci)", function()
+			if App.playMove then return App.playMove(uci) end
+		end
+	})
+	table.insert(candidates, {
+		"board.onMove(fromKey,toKey)", function()
+			return board.onMove(fromKey, toKey)
+		end
+	})
+	table.insert(candidates, {
+		"board.onMove(fromSq,toSq)", function()
+			return board.onMove(fromSq, toSq)
+		end
+	})
+	table.insert(candidates, {
+		"board:onMove(fromKey,toKey)", function()
+			return board:onMove(fromKey, toKey)
+		end
+	})
+
+	local success = false
+	for _, cand in ipairs(candidates) do
+		if unloaded or not autoPlayEnabled then break end
+		local name, fn = cand[1], cand[2]
+		local ok, err = pcall(fn)
+		task.wait(0.12)
+
+		if checkDone() then
+			success = true
+			log("[Autoplay] registered via " .. name .. " (" .. tostring(uci) .. ")")
+			break
+		end
+
+		if isPromo and (detectAnyPromotionUI() or hasPendingPromoState()) then
+			if attemptPromoResolution(name) then
+				success = true
+				break
+			end
+			task.wait(0.15)
+			if attemptPromoResolution(name .. " (retry)") then
+				success = true
+				break
+			end
+			break
+		end
+
+		if not ok and not warned["ap_" .. name] then
+			warned["ap_" .. name] = true
+			log("[Autoplay] " .. name .. " error: " .. tostring(err))
+		end
+	end
+
+	if not success and isPromo and not unloaded then
+		if detectAnyPromotionUI() or hasPendingPromoState() then
+			if attemptPromoResolution("final") then
+				success = true
+			end
+		end
+	end
+
+	if not success and not warned.apAll and not unloaded then
+		warned.apAll = true
+		log("[Autoplay] failed to register " .. tostring(uci) ..
+			" raw=" .. tostring(rawFrom) .. "->" .. tostring(rawTo) ..
+			" keys=" .. tostring(fromKey) .. "->" .. tostring(toKey))
+		setStatus(isPromo and "promo failed" or "move failed")
+	end
+
+	moveInProgress = false
+	return success
+end
+
+local function gameKey(s, ply)
+	return tostring(s and s.token) .. ":" .. tostring(ply) .. ":" .. tostring(s and s.myColor)
+end
+
+local function requestBotMove()
+	if unloaded or thinking then return end
+	local s = App.session
+	if not s or s.over then return end
+	local moves = s.ucis or {}
+	local ply = #moves
+	local key = gameKey(s, ply)
+
+	thinking = true
+	setStatus("thinking...")
+	local chosen = queryEngine(s)
+	if not chosen then
+		chosen = findFallbackMove(s)
+	end
+	thinking = false
+
+	if unloaded then return end
+	if not App.session or App.session.token ~= s.token or #(App.session.ucis or {}) ~= ply then
+		return
+	end
+
+	if not chosen then
+		log("engine returned no legal move")
+		setStatus("no legal move")
+		return
+	end
+
+	currentMove = {
+		fromSq = chosen.fromSq,
+		toSq = chosen.toSq,
+		uci = chosen.uci,
+		fromKey = getSquareEntry(chosen.fromSq) and getSquareEntry(chosen.fromSq).key,
+		toKey = getSquareEntry(chosen.toSq) and getSquareEntry(chosen.toSq).key,
+		best = chosen.res,
+		ply = ply,
+		token = s.token,
+	}
+	lastKey = key
+	attemptedKey = nil
+
+	setBestText(tostring(chosen.uci or (tostring(chosen.fromSq) .. "->" .. tostring(chosen.toSq))))
+	setStatus(autoPlayEnabled and "ready" or "arrow ready")
+
+	if not warned.got then
+		warned.got = true
+		log("best: " .. tostring(chosen.uci) .. " from " .. tostring(chosen.label) ..
+			" (" .. tostring(chosen.fromSq) .. "->" .. tostring(chosen.toSq) .. ")" ..
+			" score=" .. tostring(chosen.score) .. " depth=" .. tostring(chosen.depth))
+	end
+
+	drawArrow(chosen.fromSq, chosen.toSq)
+end
+
+task.spawn(function()
+	while not unloaded do
+		task.wait(0.15)
+		if unloaded then break end
+
+		local s = App.session
+		if not s or s.over then
+			currentMove = nil
+			lastKey = nil
+			attemptedKey = nil
+			clearArrow()
+			setStatus("idle")
+			setBestText("--")
+			continue
+		end
+
+		local moves = s.ucis or {}
+		local ply = #moves
+		local key = gameKey(s, ply)
+
+		if not isMyTurn(s) then
+			if currentMove then
+				currentMove = nil
+				attemptedKey = nil
+			end
+			clearArrow()
+			setStatus("waiting (opponent)")
+			lastKey = nil
+			continue
+		end
+
+		if currentMove and currentMove.ply == ply and currentMove.token == s.token then
+			if isLegalMoveForMe(currentMove.fromSq, currentMove.toSq, s) then
+				drawArrow(currentMove.fromSq, currentMove.toSq)
+
+				if autoPlayEnabled and not moveInProgress then
+					local attemptKey = tostring(currentMove.token) .. ":" ..
+									   tostring(currentMove.ply) .. ":" ..
+									   tostring(currentMove.uci)
+					if attemptedKey ~= attemptKey then
+						attemptedKey = attemptKey
+						task.spawn(function()
+							task.wait(math.random(AUTO_DELAY_MIN * 100, AUTO_DELAY_MAX * 100) / 100)
+							if not unloaded and autoPlayEnabled and not moveInProgress
+							and currentMove and currentMove.ply == currentPly() then
+								local ok = executeMove(currentMove)
+								if not ok and not unloaded then
+									task.wait(1.0)
+									if not unloaded and autoPlayEnabled and not moveInProgress
+									and currentMove and currentMove.ply == currentPly() then
+										executeMove(currentMove)
+									end
+								end
+							end
+						end)
+					end
+				end
+			else
+				currentMove = nil
+				lastKey = nil
+				attemptedKey = nil
+				clearArrow()
+			end
+		elseif key ~= lastKey and not thinking then
+			task.spawn(requestBotMove)
+		end
+	end
+end)
+
+inputConn = UserInputService.InputBegan:Connect(function(input, gp)
+	if unloaded or gp then return end
+	if input.KeyCode == Enum.KeyCode.End then
+		autoPlayEnabled = not autoPlayEnabled
+		if not autoPlayEnabled then
+			attemptedKey = nil
+		end
+		updateMenuUI()
+		setStatus(autoPlayEnabled and "autoplay ON" or "autoplay OFF")
+		log("AutoPlay " .. (autoPlayEnabled and "ON" or "OFF"))
+	end
+end)
+
+buildMenu()
+log("started. Use the in-game menu to toggle AutoPlay or Unload (End also works).")
