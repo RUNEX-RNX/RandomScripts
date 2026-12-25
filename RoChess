@@ -23,8 +23,8 @@ local App = require(Client:WaitForChild("App"))
 
 local THINK_SEC = 0.4
 local THINK_DEPTH = 12
-local AUTO_DELAY_MIN = 0.05
-local AUTO_DELAY_MAX = 0.15
+local AUTO_DELAY_MIN = 0.4
+local AUTO_DELAY_MAX = 0.9
 local ARROW_COLOR = Color3.fromRGB(0, 0, 0)
 local ARROW_ARG = 0.2
 
