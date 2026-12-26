@@ -1,4 +1,3 @@
--- tg @IM_RUNEX
 local Services = setmetatable({}, {
 	__index = function(self, key)
 		local Service = game:GetService(key)
@@ -21,10 +20,10 @@ local Bot = require(Chess:WaitForChild("Bot"))
 local RNXBot = require(Chess:WaitForChild("VortexBot"))
 local App = require(Client:WaitForChild("App"))
 
-local THINK_SEC = 0.5
+local THINK_SEC = 0.4
 local THINK_DEPTH = 12
-local AUTO_DELAY_MIN = 0.1
-local AUTO_DELAY_MAX = 0.2
+local AUTO_DELAY_MIN = 0.05
+local AUTO_DELAY_MAX = 0.15
 local ARROW_COLOR = Color3.fromRGB(0, 0, 0)
 local ARROW_ARG = 0.2
 
@@ -168,10 +167,10 @@ end
 
 local function createStyledButton(parent, name, icon, colorBg, colorStroke, textColor)
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, -16, 0, 34)
+	btn.Size = UDim2.new(1, -16, 0, 30)
 	btn.Text = "  " .. icon .. "  " .. name
 	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 12
+	btn.TextSize = 11
 	btn.TextColor3 = textColor or THEME.text
 	btn.BackgroundColor3 = colorBg or THEME.btnBg
 	btn.AutoButtonColor = false
@@ -214,7 +213,7 @@ local function buildMenu()
 	gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 	panel = Instance.new("Frame")
-	panel.Size = UDim2.fromOffset(260, 258)
+	panel.Size = UDim2.fromOffset(230, 236)
 	panel.Position = UDim2.fromOffset(14, 70)
 	panel.BackgroundColor3 = THEME.bg
 	panel.BackgroundTransparency = THEME.bgTransp
@@ -233,7 +232,7 @@ local function buildMenu()
 	panelStroke.Parent = panel
 
 	local titleBar = Instance.new("Frame")
-	titleBar.Size = UDim2.new(1, 0, 0, 35)
+	titleBar.Size = UDim2.new(1, 0, 0, 32)
 	titleBar.BackgroundColor3 = THEME.titleBg
 	titleBar.BorderSizePixel = 0
 	titleBar.Parent = panel
@@ -243,29 +242,29 @@ local function buildMenu()
 	tbCorner.Parent = titleBar
 
 	local tbMask = Instance.new("Frame")
-	tbMask.Size = UDim2.new(1, 0, 0, 14)
-	tbMask.Position = UDim2.new(0, 0, 1, -14)
+	tbMask.Size = UDim2.new(1, 0, 0, 12)
+	tbMask.Position = UDim2.new(0, 0, 1, -12)
 	tbMask.BackgroundColor3 = THEME.titleBg
 	tbMask.BorderSizePixel = 0
 	tbMask.Parent = titleBar
 
 	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -80, 1, 0)
-	title.Position = UDim2.fromOffset(14, 0)
+	title.Size = UDim2.new(1, -70, 1, 0)
+	title.Position = UDim2.fromOffset(12, 0)
 	title.BackgroundTransparency = 1
 	title.Font = Enum.Font.GothamBold
-	title.TextSize = 13
+	title.TextSize = 12
 	title.TextColor3 = THEME.text
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Text = "RoChess | RNX AutoPlay"
 	title.Parent = titleBar
 
 	local close = Instance.new("TextButton")
-	close.Size = UDim2.new(0, 28, 0, 25)
-	close.Position = UDim2.new(1, -28, 0, 5)
+	close.Size = UDim2.new(0, 26, 0, 23)
+	close.Position = UDim2.new(1, -26, 0, 4)
 	close.Text = "X"
 	close.Font = Enum.Font.GothamBold
-	close.TextSize = 14
+	close.TextSize = 13
 	close.TextColor3 = THEME.text
 	close.BackgroundColor3 = THEME.danger
 	close.AutoButtonColor = false
@@ -276,11 +275,11 @@ local function buildMenu()
 	closeCorner.Parent = close
 
 	local minimizeBtn = Instance.new("TextButton")
-	minimizeBtn.Size = UDim2.new(0, 28, 0, 25)
-	minimizeBtn.Position = UDim2.new(1, -60, 0, 5)
+	minimizeBtn.Size = UDim2.new(0, 26, 0, 23)
+	minimizeBtn.Position = UDim2.new(1, -56, 0, 4)
 	minimizeBtn.Text = "━"
 	minimizeBtn.Font = Enum.Font.GothamBold
-	minimizeBtn.TextSize = 14
+	minimizeBtn.TextSize = 13
 	minimizeBtn.TextColor3 = THEME.text
 	minimizeBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
 	minimizeBtn.AutoButtonColor = false
@@ -291,51 +290,51 @@ local function buildMenu()
 	minCorner.Parent = minimizeBtn
 
 	toggleBtn, toggleStroke = createStyledButton(panel, "Auto Play: OFF", "⚙", THEME.btnBg, THEME.accent, THEME.text)
-	toggleBtn.Position = UDim2.fromOffset(8, 44)
+	toggleBtn.Position = UDim2.fromOffset(8, 40)
 	toggleBtn.Text = "  ⚙  Auto Play: OFF"
 
 	arrowBtn, arrowStroke = createStyledButton(panel, "Arrow: ON", "➤", THEME.btnBg, THEME.accent, THEME.text)
-	arrowBtn.Position = UDim2.fromOffset(8, 82)
+	arrowBtn.Position = UDim2.fromOffset(8, 74)
 	arrowBtn.Text = "  ➤  Arrow: ON"
 
 	statusLabel = Instance.new("TextLabel")
-	statusLabel.Size = UDim2.new(1, -16, 0, 18)
-	statusLabel.Position = UDim2.fromOffset(8, 124)
+	statusLabel.Size = UDim2.new(1, -16, 0, 16)
+	statusLabel.Position = UDim2.fromOffset(8, 112)
 	statusLabel.BackgroundTransparency = 1
 	statusLabel.Font = Enum.Font.Gotham
-	statusLabel.TextSize = 12
+	statusLabel.TextSize = 11
 	statusLabel.TextColor3 = THEME.textDim
 	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 	statusLabel.Text = "  Status: idle"
 	statusLabel.Parent = panel
 
 	bestLabel = Instance.new("TextLabel")
-	bestLabel.Size = UDim2.new(1, -16, 0, 18)
-	bestLabel.Position = UDim2.fromOffset(8, 146)
+	bestLabel.Size = UDim2.new(1, -16, 0, 16)
+	bestLabel.Position = UDim2.fromOffset(8, 132)
 	bestLabel.BackgroundTransparency = 1
 	bestLabel.Font = Enum.Font.GothamBold
-	bestLabel.TextSize = 12
+	bestLabel.TextSize = 11
 	bestLabel.TextColor3 = THEME.textBest
 	bestLabel.TextXAlignment = Enum.TextXAlignment.Left
 	bestLabel.Text = "  Best: --"
 	bestLabel.Parent = panel
 
 	unloadBtn, unloadStroke = createStyledButton(panel, "Unload Script", "⏻", Color3.fromRGB(60, 22, 22), THEME.danger, THEME.dangerText)
-	unloadBtn.Position = UDim2.fromOffset(8, 172)
+	unloadBtn.Position = UDim2.fromOffset(8, 156)
 
 	local hint = Instance.new("TextLabel")
-	hint.Size = UDim2.new(1, -16, 0, 14)
-	hint.Position = UDim2.fromOffset(8, 214)
+	hint.Size = UDim2.new(1, -16, 0, 12)
+	hint.Position = UDim2.fromOffset(8, 194)
 	hint.BackgroundTransparency = 1
 	hint.Font = Enum.Font.Gotham
-	hint.TextSize = 10
+	hint.TextSize = 9
 	hint.TextColor3 = THEME.textDim
 	hint.TextXAlignment = Enum.TextXAlignment.Left
 	hint.Text = "  End key also toggles"
 	hint.Parent = panel
 
 	miniBar = Instance.new("Frame")
-	miniBar.Size = UDim2.fromOffset(260, 40)
+	miniBar.Size = UDim2.fromOffset(230, 36)
 	miniBar.Position = UDim2.new(0, 14, 0, 70)
 	miniBar.BackgroundColor3 = THEME.bg
 	miniBar.BackgroundTransparency = THEME.bgTransp
@@ -355,22 +354,22 @@ local function buildMenu()
 	miniStroke.Parent = miniBar
 
 	miniTitle = Instance.new("TextLabel")
-	miniTitle.Size = UDim2.new(1, -80, 1, 0)
+	miniTitle.Size = UDim2.new(1, -70, 1, 0)
 	miniTitle.Position = UDim2.fromOffset(12, 0)
 	miniTitle.BackgroundTransparency = 1
 	miniTitle.Font = Enum.Font.GothamBold
-	miniTitle.TextSize = 13
+	miniTitle.TextSize = 12
 	miniTitle.TextColor3 = THEME.accent
 	miniTitle.TextXAlignment = Enum.TextXAlignment.Left
 	miniTitle.Text = "RoChess | RNX AutoPlay"
 	miniTitle.Parent = miniBar
 
 	miniExpandBtn = Instance.new("TextButton")
-	miniExpandBtn.Size = UDim2.new(0, 28, 0, 25)
-	miniExpandBtn.Position = UDim2.new(1, -60, 0, 5)
+	miniExpandBtn.Size = UDim2.new(0, 26, 0, 23)
+	miniExpandBtn.Position = UDim2.new(1, -56, 0, 4)
 	miniExpandBtn.Text = "━"
 	miniExpandBtn.Font = Enum.Font.GothamBold
-	miniExpandBtn.TextSize = 14
+	miniExpandBtn.TextSize = 13
 	miniExpandBtn.TextColor3 = THEME.text
 	miniExpandBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
 	miniExpandBtn.AutoButtonColor = false
@@ -381,11 +380,11 @@ local function buildMenu()
 	meCorner.Parent = miniExpandBtn
 
 	miniCloseBtn = Instance.new("TextButton")
-	miniCloseBtn.Size = UDim2.new(0, 28, 0, 25)
-	miniCloseBtn.Position = UDim2.new(1, -28, 0, 5)
+	miniCloseBtn.Size = UDim2.new(0, 26, 0, 23)
+	miniCloseBtn.Position = UDim2.new(1, -26, 0, 4)
 	miniCloseBtn.Text = "X"
 	miniCloseBtn.Font = Enum.Font.GothamBold
-	miniCloseBtn.TextSize = 12
+	miniCloseBtn.TextSize = 11
 	miniCloseBtn.TextColor3 = THEME.text
 	miniCloseBtn.BackgroundColor3 = THEME.danger
 	miniCloseBtn.AutoButtonColor = false
